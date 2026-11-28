@@ -108,6 +108,20 @@ impl Driver {
         }
     }
 
+    /// The `LIKE` comparison on a quoted column, before its placeholder. Laravel's `whereLike` is
+    /// case-insensitive by default: MySQL and SQLite take `LIKE`, which ignores case there, and
+    /// PostgreSQL takes `ILIKE` on the column cast to text, as Laravel's PostgreSQL grammar does.
+    pub(crate) fn like(self, column: &str) -> String {
+        match self {
+            #[cfg(feature = "mysql")]
+            Self::MySql => format!("{column} LIKE"),
+            #[cfg(feature = "postgres")]
+            Self::Postgres => format!("{column}::text ILIKE"),
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite => format!("{column} LIKE"),
+        }
+    }
+
     /// Whether `replace` can run. MySQL and SQLite have `REPLACE INTO`; PostgreSQL has no such
     /// statement, and `INSERT ... ON CONFLICT` would not delete the old row, so it is refused.
     pub(crate) fn supports_replace(self) -> bool {

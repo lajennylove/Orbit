@@ -13,6 +13,8 @@ pub enum Operator {
     Gt,
     Ge,
     Ne,
+    /// `LIKE`, case-insensitive on every database, as Laravel's `whereLike` is by default. The
+    /// value is the pattern, with `%` and `_` as wildcards. On PostgreSQL it is `ILIKE`.
     Like,
 }
 
@@ -714,7 +716,12 @@ fn render(driver: Driver, clauses: &[Clause], params: &mut Params) -> String {
         match &clause.condition {
             Condition::Compare { column, op, value } => {
                 let placeholder = params.bind(value.clone());
-                sql.push_str(&format!("{} {op} {placeholder}", driver.quote(column)));
+                let compare = if *op == Operator::Like.sql() {
+                    driver.like(&driver.quote(column))
+                } else {
+                    format!("{} {op}", driver.quote(column))
+                };
+                sql.push_str(&format!("{compare} {placeholder}"));
             }
             Condition::In { values, .. } if values.is_empty() => sql.push_str("0 = 1"),
             Condition::In { column, values } => {

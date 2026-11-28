@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Behaviour change:** `Operator::Like` is case-insensitive on PostgreSQL. It runs `"column"::text ILIKE`, as Laravel's `whereLike` does there by default; MySQL, MariaDB and SQLite keep `LIKE`, which ignores case on those databases. A PostgreSQL search that relied on `LIKE` being case-sensitive now matches more rows. The value is still the pattern, with `%` and `_` as wildcards, as in Laravel.
+
 ### Fixed
 
 - `insert` on PostgreSQL works for a table whose primary key is not an integer, such as a text key. It used to cast the returned key to `BIGINT`, which failed. The key now comes back in its own type, as Laravel's PostgreSQL `insertGetId` does (`returning "key"`). An integer key (`SMALLINT`, `INTEGER` or `BIGINT`) returns its id as before; any other key returns 0, as MySQL does for a table with no auto-increment column. The key is stored as given.

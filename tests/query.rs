@@ -891,3 +891,59 @@ async fn insert_returns_the_id_of_a_32_bit_key() {
     common::drop_tables(&db, &[table]).await;
     db.close().await;
 }
+
+model!(LikeCase, "orbit_query_like");
+
+#[tokio::test]
+async fn like_ignores_case_and_keeps_its_wildcards() {
+    let Some(db) = connect().await else { return };
+    setup(&db, LikeCase::TABLE).await;
+    seed(
+        &db,
+        LikeCase::TABLE,
+        &[
+            row(1, "Hello World", Some(1)),
+            row(2, "HELLO again", Some(2)),
+            row(3, "goodbye", Some(3)),
+            row(4, "a_b", Some(4)),
+            row(5, "axb", Some(5)),
+        ],
+    )
+    .await;
+
+    // Case-insensitive on every database, as Laravel's whereLike is by default.
+    let hello = ids(
+        LikeCase::query().where_op("title", Operator::Like, "hello%"),
+        &db,
+    )
+    .await;
+    assert_eq!(hello, vec![1, 2]);
+
+    let world = ids(
+        LikeCase::query()
+            .where_op("title", Operator::Like, "%WORLD")
+            .or_where_op("title", Operator::Like, "GOOD%"),
+        &db,
+    )
+    .await;
+    assert_eq!(world, vec![1, 3]);
+
+    // The value is the pattern: `_` matches any one character, as in Laravel.
+    let underscore = ids(
+        LikeCase::query().where_op("title", Operator::Like, "a_b"),
+        &db,
+    )
+    .await;
+    assert_eq!(underscore, vec![4, 5]);
+
+    // A non-text column is compared as text on PostgreSQL, as Laravel casts it there.
+    let views = ids(
+        LikeCase::query().where_op("views", Operator::Like, "3"),
+        &db,
+    )
+    .await;
+    assert_eq!(views, vec![3]);
+
+    teardown(&db, LikeCase::TABLE).await;
+    db.close().await;
+}
