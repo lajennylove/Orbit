@@ -448,9 +448,13 @@ impl<M: Model> Query<M> {
         Ok(found != 0)
     }
 
-    /// Inserts one row and returns its auto-increment id. The columns must be in `FILLABLE`.
-    /// On PostgreSQL the id comes from `RETURNING` on the primary key, so the primary key must be
-    /// an integer column.
+    /// Inserts one row and returns its auto-increment id, as Laravel's `insertGetId` does. The
+    /// columns must be in `FILLABLE`.
+    ///
+    /// On PostgreSQL the id comes from `RETURNING` on the primary key, in the key's own type, as
+    /// Laravel's PostgreSQL grammar does. When the key is not an integer (a text key, say), the
+    /// database generates no id, so `insert` returns 0, as MySQL's insert id is 0 for a table
+    /// with no auto-increment column. The key is stored as given; read it from your values.
     pub async fn insert<'a>(
         mut self,
         db: impl Executor<'a>,
@@ -460,17 +464,20 @@ impl<M: Model> Query<M> {
         let target = db.target();
         let driver = target.driver();
         let mut params = Params::new(driver);
-        let returning = driver.insert_returns_id().then(|| {
-            format!(
-                " RETURNING {}::{}",
-                driver.quote(M::PRIMARY_KEY),
-                driver.bigint()
-            )
-        });
+        let returning = driver
+            .insert_returns_id()
+            .then(|| format!(" RETURNING {}", driver.quote(M::PRIMARY_KEY)));
         let sql = self.insert_sql(driver, "INSERT", &mut params, values, returning.as_deref())?;
         if returning.is_some() {
-            let id: i64 = backend::scalar(target, &sql, &params.values).await?;
-            return u64::try_from(id).map_err(|_| Error::Database(sqlx::Error::RowNotFound));
+            let row: Option<ReturnedKey> =
+                backend::fetch_optional(target, &sql, &params.values).await?;
+            let ReturnedKey(id) = row.ok_or(Error::Database(sqlx::Error::RowNotFound))?;
+            return match id {
+                Some(id) => {
+                    u64::try_from(id).map_err(|_| Error::Database(sqlx::Error::RowNotFound))
+                }
+                None => Ok(0),
+            };
         }
         let outcome = backend::execute(target, &sql, &params.values).await?;
         outcome.insert_id.ok_or(Error::Unsupported {
@@ -663,6 +670,34 @@ impl<M: Model> Query<M> {
             return String::new();
         }
         format!(" WHERE {}", render(driver, &self.conditions, params))
+    }
+}
+
+/// The primary key that `INSERT ... RETURNING` gives back: its value when the key column is an
+/// integer, or `None` for any other type (a text key, say), which has no generated id.
+struct ReturnedKey(Option<i64>);
+
+impl<'r, R> sqlx::FromRow<'r, R> for ReturnedKey
+where
+    R: sqlx::Row,
+    usize: sqlx::ColumnIndex<R>,
+    i16: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    i32: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    fn from_row(row: &'r R) -> Result<Self, sqlx::Error> {
+        use sqlx::{TypeInfo, ValueRef};
+        let raw = row.try_get_raw(0)?;
+        if raw.is_null() {
+            return Ok(Self(None));
+        }
+        let name = raw.type_info().name().to_owned();
+        Ok(Self(match name.as_str() {
+            "INT2" => Some(i64::from(row.try_get::<i16, _>(0)?)),
+            "INT4" => Some(i64::from(row.try_get::<i32, _>(0)?)),
+            "INT8" => Some(row.try_get::<i64, _>(0)?),
+            _ => None,
+        }))
     }
 }
 

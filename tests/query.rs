@@ -793,3 +793,101 @@ async fn get_as_and_first_as_decode_a_partial_select() {
     teardown(&db, Typed::TABLE).await;
     db.close().await;
 }
+
+/// A row of a table whose primary key is text, such as a post type's key.
+#[derive(Debug, PartialEq)]
+struct TextKey {
+    slug: String,
+    title: String,
+}
+
+impl<'r, R> FromRow<'r, R> for TextKey
+where
+    R: Row,
+    &'r str: sqlx::ColumnIndex<R>,
+    String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    fn from_row(row: &'r R) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            slug: row.try_get("slug")?,
+            title: row.try_get("title")?,
+        })
+    }
+}
+
+impl Model for TextKey {
+    const TABLE: &'static str = "orbit_query_text_key";
+    const PRIMARY_KEY: &'static str = "slug";
+    const FILLABLE: &'static [&'static str] = &["slug", "title"];
+}
+
+#[tokio::test]
+async fn insert_with_a_text_primary_key() {
+    let Some(db) = connect().await else { return };
+    common::drop_tables(&db, &[TextKey::TABLE]).await;
+    common::exec(
+        &db,
+        "CREATE TABLE `orbit_query_text_key` (
+            slug VARCHAR(64) NOT NULL PRIMARY KEY,
+            title VARCHAR(255) NOT NULL
+        )",
+    )
+    .await;
+
+    let id = TextKey::query()
+        .insert(&db, &[("slug", "page".into()), ("title", "Pages".into())])
+        .await
+        .expect("inserts a row with a text key");
+    // No id is generated for a text key. MySQL and PostgreSQL report 0; SQLite reports the
+    // rowid, which every SQLite table has.
+    let expected = if common::on_sqlite(db.driver()) { 1 } else { 0 };
+    assert_eq!(id, expected);
+
+    let saved = TextKey::query().find(&db, "page").await.expect("finds");
+    assert_eq!(
+        saved,
+        Some(TextKey {
+            slug: "page".into(),
+            title: "Pages".into(),
+        })
+    );
+
+    common::drop_tables(&db, &[TextKey::TABLE]).await;
+    db.close().await;
+}
+
+model!(InsertInt, "orbit_query_insert_int");
+
+#[tokio::test]
+async fn insert_returns_the_id_of_a_32_bit_key() {
+    let Some(db) = connect().await else { return };
+    let table = InsertInt::TABLE;
+    common::drop_tables(&db, &[table]).await;
+    let key = if common::on_postgres(db.driver()) {
+        "SERIAL PRIMARY KEY"
+    } else if common::on_sqlite(db.driver()) {
+        "INTEGER PRIMARY KEY AUTOINCREMENT"
+    } else {
+        "INT AUTO_INCREMENT PRIMARY KEY"
+    };
+    common::exec(
+        &db,
+        &format!(
+            "CREATE TABLE `{table}` (id {key}, title VARCHAR(255) NOT NULL, views BIGINT NULL)"
+        ),
+    )
+    .await;
+
+    let first = InsertInt::query()
+        .insert(&db, &[("title", "a".into())])
+        .await
+        .expect("inserts");
+    let second = InsertInt::query()
+        .insert(&db, &[("title", "b".into())])
+        .await
+        .expect("inserts");
+    assert_eq!((first, second), (1, 2));
+
+    common::drop_tables(&db, &[table]).await;
+    db.close().await;
+}

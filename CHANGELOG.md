@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `insert` on PostgreSQL works for a table whose primary key is not an integer, such as a text key. It used to cast the returned key to `BIGINT`, which failed. The key now comes back in its own type, as Laravel's PostgreSQL `insertGetId` does (`returning "key"`). An integer key (`SMALLINT`, `INTEGER` or `BIGINT`) returns its id as before; any other key returns 0, as MySQL does for a table with no auto-increment column. The key is stored as given.
+
 ## 0.4.0 - 2026-11-15
 
 ### Added
